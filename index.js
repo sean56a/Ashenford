@@ -1,11 +1,8 @@
 
 require("dotenv").config();
 
-// ==========================================
-// ASHENFORD DISCORD BOT
-// Compatible with FadeHost environment variables
-// discord.js v14
-// ==========================================
+const fs = require("fs");
+const path = require("path");
 
 const {
   Client,
@@ -23,8 +20,6 @@ const {
 // CONFIGURATION
 // ==========================================
 
-// FadeHost supports multiple token variable names.
-// Use whichever one is available.
 const BOT_TOKEN =
   process.env.BOT_TOKEN ||
   process.env.DISCORD_BOT_TOKEN ||
@@ -39,18 +34,103 @@ const CONFIG = {
   WELCOME_GIF_URL: process.env.WELCOME_GIF_URL
 };
 
-// CLIENT_ID is intentionally NOT required here.
-// It is only needed when registering slash commands.
-
 if (!BOT_TOKEN) {
-  throw new Error(
-    "Missing bot token. Configure BOT_TOKEN or DISCORD_TOKEN in hosting environment."
-  );
+  throw new Error("Missing Discord bot token.");
 }
 
 for (const [key, value] of Object.entries(CONFIG)) {
   if (!value) {
     throw new Error(`Missing environment variable: ${key}`);
+  }
+}
+
+// ==========================================
+// MEMBER COUNT STORAGE
+// ==========================================
+
+const DATA_DIRECTORY = path.join(__dirname, "data");
+const DATA_FILE = path.join(DATA_DIRECTORY, "member-count.json");
+
+let memberData = null;
+
+function saveMemberData() {
+  fs.mkdirSync(DATA_DIRECTORY, { recursive: true });
+
+  const tempFile = `${DATA_FILE}.tmp`;
+
+  fs.writeFileSync(
+    tempFile,
+    JSON.stringify(memberData, null, 2),
+    "utf8"
+  );
+
+  fs.renameSync(tempFile, DATA_FILE);
+}
+
+function loadMemberData(guild) {
+  fs.mkdirSync(DATA_DIRECTORY, { recursive: true });
+
+  if (fs.existsSync(DATA_FILE)) {
+    memberData = JSON.parse(
+      fs.readFileSync(DATA_FILE, "utf8")
+    );
+
+    if (
+      !Number.isInteger(memberData.count) ||
+      !Array.isArray(memberData.countedMemberIds) ||
+      !Array.isArray(memberData.welcomedMemberIds)
+    ) {
+      throw new Error("Member count data is invalid.");
+    }
+
+    console.log("EXISTING MEMBER COUNT DATA LOADED.");
+    console.log(`CURRENT COUNT: ${memberData.count}`);
+
+    return;
+  }
+
+  // INITIALIZE WITH EVERYONE CURRENTLY IN THE SERVER.
+  const existingMembers = guild.members.cache.map(
+    member => member.id
+  );
+
+  memberData = {
+    count: existingMembers.length,
+    startingCount: existingMembers.length,
+    countedMemberIds: existingMembers,
+    welcomedMemberIds: []
+  };
+
+  saveMemberData();
+
+  console.log("MEMBER COUNT INITIALIZED.");
+  console.log(`STARTING COUNT: ${memberData.startingCount}`);
+}
+
+// Assign a number only once per Discord user.
+function assignMemberNumber(memberId) {
+  if (memberData.countedMemberIds.includes(memberId)) {
+    return null;
+  }
+
+  memberData.count += 1;
+  memberData.countedMemberIds.push(memberId);
+
+  saveMemberData();
+
+  console.log(`NEW MEMBER NUMBER: #${memberData.count}`);
+
+  return memberData.count;
+}
+
+function hasReceivedWelcome(memberId) {
+  return memberData.welcomedMemberIds.includes(memberId);
+}
+
+function markWelcomeSent(memberId) {
+  if (!hasReceivedWelcome(memberId)) {
+    memberData.welcomedMemberIds.push(memberId);
+    saveMemberData();
   }
 }
 
@@ -65,27 +145,41 @@ const client = new Client({
   ]
 });
 
+// Prevent two simultaneous verification clicks from
+// assigning the same number or sending duplicate welcomes.
+const verificationLocks = new Set();
+
 // ==========================================
 // STARTUP
 // ==========================================
 
-client.once("ready", () => {
+client.once("ready", async () => {
   console.log("========================================");
   console.log(`ASHENFORD ONLINE: ${client.user.tag}`);
   console.log("========================================");
 
-  console.log("CONNECTED SERVERS:");
+  try {
+    const guild = await client.guilds.fetch(CONFIG.GUILD_ID);
 
-  client.guilds.cache.forEach(guild => {
-    console.log(`Server: ${guild.name}`);
-    console.log(`Server ID: ${guild.id}`);
-  });
+    // Fetch the full member list before initializing.
+    await guild.members.fetch();
 
-  console.log("----------------------------------------");
-  console.log(`VERIFY CHANNEL: ${CONFIG.VERIFY_CHANNEL_ID}`);
-  console.log(`WELCOME CHANNEL: ${CONFIG.WELCOME_CHANNEL_ID}`);
-  console.log(`MEMBER ROLE: ${CONFIG.ASHENFOLK_ROLE_ID}`);
-  console.log("========================================");
+    loadMemberData(guild);
+
+    console.log("----------------------------------------");
+    console.log(`SERVER: ${guild.name}`);
+    console.log(`TOTAL MEMBERS: ${guild.memberCount}`);
+    console.log(`STARTING COUNT: ${memberData.startingCount}`);
+    console.log(`CURRENT COUNT: ${memberData.count}`);
+    console.log("----------------------------------------");
+    console.log(`VERIFY CHANNEL: ${CONFIG.VERIFY_CHANNEL_ID}`);
+    console.log(`WELCOME CHANNEL: ${CONFIG.WELCOME_CHANNEL_ID}`);
+    console.log(`MEMBER ROLE: ${CONFIG.ASHENFOLK_ROLE_ID}`);
+    console.log("========================================");
+
+  } catch (error) {
+    console.error("STARTUP INITIALIZATION ERROR:", error);
+  }
 });
 
 // ==========================================
@@ -134,11 +228,10 @@ async function postVerificationPanel() {
 // WELCOME MESSAGE
 // ==========================================
 
-async function sendWelcomeMessage(member) {
+async function sendWelcomeMessage(member, memberNumber) {
   console.log("----------------------------------------");
   console.log("PREPARING WELCOME MESSAGE...");
   console.log(`MEMBER: ${member.user.tag}`);
-  console.log(`TARGET CHANNEL: ${CONFIG.WELCOME_CHANNEL_ID}`);
 
   const channel = await client.channels.fetch(
     CONFIG.WELCOME_CHANNEL_ID
@@ -151,10 +244,6 @@ async function sendWelcomeMessage(member) {
   const botMember = await member.guild.members.fetchMe();
   const permissions = channel.permissionsFor(botMember);
 
-  if (!permissions) {
-    throw new Error("Could not check welcome channel permissions.");
-  }
-
   const requiredPermissions = [
     PermissionsBitField.Flags.ViewChannel,
     PermissionsBitField.Flags.SendMessages,
@@ -162,7 +251,7 @@ async function sendWelcomeMessage(member) {
   ];
 
   const missingPermissions = requiredPermissions.filter(
-    permission => !permissions.has(permission)
+    permission => !permissions || !permissions.has(permission)
   );
 
   if (missingPermissions.length > 0) {
@@ -171,6 +260,10 @@ async function sendWelcomeMessage(member) {
     );
   }
 
+  const memberDescription = memberNumber
+    ? `You are Ashenford member **#${memberNumber}**.`
+    : `You're one of the original members of Ashenford!`;
+
   const embed = new EmbedBuilder()
     .setColor(0x8B78B8)
     .setTitle("A New Member Has Arrived!")
@@ -178,7 +271,7 @@ async function sendWelcomeMessage(member) {
       `Welcome, ${member}!\n\n` +
       "**Welcome to Ashenford!**\n\n" +
       "We're glad to have you here. Enjoy your stay!\n\n" +
-      `You are member **#${member.guild.memberCount}**.`
+      memberDescription
     )
     .setImage(CONFIG.WELCOME_GIF_URL)
     .setFooter({
@@ -194,8 +287,10 @@ async function sendWelcomeMessage(member) {
     }
   });
 
+  markWelcomeSent(member.id);
+
   console.log("WELCOME MESSAGE SENT SUCCESSFULLY!");
-  console.log(`WELCOME MEMBER: ${member.user.tag}`);
+  console.log(`MEMBER NUMBER: ${memberNumber || "EXISTING MEMBER"}`);
   console.log("----------------------------------------");
 }
 
@@ -246,6 +341,17 @@ client.on("interactionCreate", async interaction => {
       flags: MessageFlags.Ephemeral
     });
 
+    const userId = interaction.user.id;
+
+    if (verificationLocks.has(userId)) {
+      await interaction.editReply(
+        "Your verification is already being processed. Please wait."
+      );
+      return;
+    }
+
+    verificationLocks.add(userId);
+
     try {
       const guild = interaction.guild;
 
@@ -253,10 +359,12 @@ client.on("interactionCreate", async interaction => {
         throw new Error("Incorrect server or invalid guild configuration.");
       }
 
+      if (!memberData) {
+        throw new Error("Member counting system is not initialized.");
+      }
+
       // FETCH MEMBER
-      const member = await guild.members.fetch(
-        interaction.user.id
-      );
+      const member = await guild.members.fetch(userId);
 
       // FETCH ASHENFOLK ROLE
       const role = await guild.roles.fetch(
@@ -285,30 +393,42 @@ client.on("interactionCreate", async interaction => {
       }
 
       // ASSIGN ROLE
-      if (!member.roles.cache.has(role.id)) {
+      const alreadyVerified = member.roles.cache.has(role.id);
+
+      if (!alreadyVerified) {
         await member.roles.add(
           role,
           "Completed Ashenford verification"
         );
 
         console.log(`ROLE ASSIGNED: ${member.user.tag}`);
-      } else {
-        console.log(`ROLE ALREADY EXISTS: ${member.user.tag}`);
       }
 
-      // SEND WELCOME MESSAGE
-      try {
-        await sendWelcomeMessage(member);
+      // ASSIGN MEMBER NUMBER
+      const memberNumber = assignMemberNumber(member.id);
 
+      // SEND WELCOME ONLY ONCE
+      if (!hasReceivedWelcome(member.id)) {
+        try {
+          await sendWelcomeMessage(member, memberNumber);
+
+          await interaction.editReply(
+            "Verification successful! You now have access to Ashenford. Welcome!"
+          );
+
+        } catch (welcomeError) {
+          console.error("WELCOME MESSAGE ERROR:", welcomeError);
+
+          await interaction.editReply(
+            "Your Ashenfolk role is confirmed, but the welcome message could not be sent. Please contact an administrator."
+          );
+        }
+
+      } else {
         await interaction.editReply(
-          "Verification successful! You now have access to Ashenford. Your welcome message has been posted!"
-        );
-
-      } catch (welcomeError) {
-        console.error("WELCOME MESSAGE ERROR:", welcomeError);
-
-        await interaction.editReply(
-          "Your Ashenfolk role is confirmed, but the welcome message could not be sent. Please contact an administrator."
+          alreadyVerified
+            ? "You're already verified. Welcome back!"
+            : "Verification successful! You now have access to Ashenford."
         );
       }
 
@@ -318,6 +438,9 @@ client.on("interactionCreate", async interaction => {
       await interaction.editReply(
         "Verification failed. Please contact an administrator."
       );
+
+    } finally {
+      verificationLocks.delete(userId);
     }
   }
 });
