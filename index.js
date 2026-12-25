@@ -1,6 +1,12 @@
 
 require("dotenv").config();
 
+// ==========================================
+// ASHENFORD DISCORD BOT
+// Compatible with FadeHost environment variables
+// discord.js v14
+// ==========================================
+
 const {
   Client,
   GatewayIntentBits,
@@ -17,21 +23,40 @@ const {
 // CONFIGURATION
 // ==========================================
 
-const required = [
-  "BOT_TOKEN",
-  "CLIENT_ID",
-  "GUILD_ID",
-  "VERIFY_CHANNEL_ID",
-  "WELCOME_CHANNEL_ID",
-  "ASHENFOLK_ROLE_ID",
-  "WELCOME_GIF_URL"
-];
+// FadeHost supports multiple token variable names.
+// Use whichever one is available.
+const BOT_TOKEN =
+  process.env.BOT_TOKEN ||
+  process.env.DISCORD_BOT_TOKEN ||
+  process.env.DISCORD_TOKEN ||
+  process.env.TOKEN;
 
-for (const key of required) {
-  if (!process.env[key]) {
-    throw new Error(`Missing ${key} in .env`);
+const CONFIG = {
+  GUILD_ID: process.env.GUILD_ID,
+  VERIFY_CHANNEL_ID: process.env.VERIFY_CHANNEL_ID,
+  WELCOME_CHANNEL_ID: process.env.WELCOME_CHANNEL_ID,
+  ASHENFOLK_ROLE_ID: process.env.ASHENFOLK_ROLE_ID,
+  WELCOME_GIF_URL: process.env.WELCOME_GIF_URL
+};
+
+// CLIENT_ID is intentionally NOT required here.
+// It is only needed when registering slash commands.
+
+if (!BOT_TOKEN) {
+  throw new Error(
+    "Missing bot token. Configure BOT_TOKEN or DISCORD_TOKEN in hosting environment."
+  );
+}
+
+for (const [key, value] of Object.entries(CONFIG)) {
+  if (!value) {
+    throw new Error(`Missing environment variable: ${key}`);
   }
 }
+
+// ==========================================
+// DISCORD CLIENT
+// ==========================================
 
 const client = new Client({
   intents: [
@@ -41,7 +66,7 @@ const client = new Client({
 });
 
 // ==========================================
-// BOT STARTUP
+// STARTUP
 // ==========================================
 
 client.once("ready", () => {
@@ -57,9 +82,9 @@ client.once("ready", () => {
   });
 
   console.log("----------------------------------------");
-  console.log(`VERIFY CHANNEL: ${process.env.VERIFY_CHANNEL_ID}`);
-  console.log(`WELCOME CHANNEL: ${process.env.WELCOME_CHANNEL_ID}`);
-  console.log(`MEMBER ROLE: ${process.env.ASHENFOLK_ROLE_ID}`);
+  console.log(`VERIFY CHANNEL: ${CONFIG.VERIFY_CHANNEL_ID}`);
+  console.log(`WELCOME CHANNEL: ${CONFIG.WELCOME_CHANNEL_ID}`);
+  console.log(`MEMBER ROLE: ${CONFIG.ASHENFOLK_ROLE_ID}`);
   console.log("========================================");
 });
 
@@ -69,11 +94,11 @@ client.once("ready", () => {
 
 async function postVerificationPanel() {
   const channel = await client.channels.fetch(
-    process.env.VERIFY_CHANNEL_ID
+    CONFIG.VERIFY_CHANNEL_ID
   );
 
   if (!channel || channel.type !== ChannelType.GuildText) {
-    throw new Error("Verification channel not found.");
+    throw new Error("Verification channel not found or invalid.");
   }
 
   const embed = new EmbedBuilder()
@@ -113,22 +138,17 @@ async function sendWelcomeMessage(member) {
   console.log("----------------------------------------");
   console.log("PREPARING WELCOME MESSAGE...");
   console.log(`MEMBER: ${member.user.tag}`);
-  console.log(`TARGET CHANNEL: ${process.env.WELCOME_CHANNEL_ID}`);
+  console.log(`TARGET CHANNEL: ${CONFIG.WELCOME_CHANNEL_ID}`);
 
   const channel = await client.channels.fetch(
-    process.env.WELCOME_CHANNEL_ID
+    CONFIG.WELCOME_CHANNEL_ID
   );
 
-  if (!channel) {
-    throw new Error("Welcome channel does not exist.");
-  }
-
-  if (channel.type !== ChannelType.GuildText) {
-    throw new Error("Welcome channel is not a standard text channel.");
+  if (!channel || channel.type !== ChannelType.GuildText) {
+    throw new Error("Welcome channel not found or invalid.");
   }
 
   const botMember = await member.guild.members.fetchMe();
-
   const permissions = channel.permissionsFor(botMember);
 
   if (!permissions) {
@@ -160,7 +180,7 @@ async function sendWelcomeMessage(member) {
       "We're glad to have you here. Enjoy your stay!\n\n" +
       `You are member **#${member.guild.memberCount}**.`
     )
-    .setImage(process.env.WELCOME_GIF_URL)
+    .setImage(CONFIG.WELCOME_GIF_URL)
     .setFooter({
       text: "ASHENFORD • OFFICIAL COMMUNITY"
     })
@@ -229,7 +249,7 @@ client.on("interactionCreate", async interaction => {
     try {
       const guild = interaction.guild;
 
-      if (!guild || guild.id !== process.env.GUILD_ID) {
+      if (!guild || guild.id !== CONFIG.GUILD_ID) {
         throw new Error("Incorrect server or invalid guild configuration.");
       }
 
@@ -240,7 +260,7 @@ client.on("interactionCreate", async interaction => {
 
       // FETCH ASHENFOLK ROLE
       const role = await guild.roles.fetch(
-        process.env.ASHENFOLK_ROLE_ID
+        CONFIG.ASHENFOLK_ROLE_ID
       );
 
       if (!role) {
@@ -264,7 +284,7 @@ client.on("interactionCreate", async interaction => {
         );
       }
 
-      // ASSIGN ROLE ONLY IF MEMBER DOES NOT HAVE IT
+      // ASSIGN ROLE
       if (!member.roles.cache.has(role.id)) {
         await member.roles.add(
           role,
@@ -276,7 +296,7 @@ client.on("interactionCreate", async interaction => {
         console.log(`ROLE ALREADY EXISTS: ${member.user.tag}`);
       }
 
-      // SEND WELCOME MESSAGE EVEN IF ROLE ALREADY EXISTS
+      // SEND WELCOME MESSAGE
       try {
         await sendWelcomeMessage(member);
 
@@ -306,4 +326,7 @@ client.on("interactionCreate", async interaction => {
 // LOGIN
 // ==========================================
 
-client.login(process.env.BOT_TOKEN);
+client.login(BOT_TOKEN).catch(error => {
+  console.error("DISCORD LOGIN FAILED:", error);
+  process.exit(1);
+});
